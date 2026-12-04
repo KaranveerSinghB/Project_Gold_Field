@@ -102,13 +102,8 @@ def fetch_punjab_fires(api_key):
         return None
 
 def map_fires(df, center_coords=[31.1471, 75.3412], zoom_level=8):
-    if df is None or df.empty:
-        return None
-
-    # Initialize map (Defaults to OpenStreetMap)
     punjab_map = folium.Map(location=center_coords, zoom_start=zoom_level)
 
-    # Add Google Satellite as an optional layer
     folium.TileLayer(
         tiles='https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}',
         attr='Google',
@@ -117,7 +112,6 @@ def map_fires(df, center_coords=[31.1471, 75.3412], zoom_level=8):
         control=True
     ).add_to(punjab_map)
 
-    # Add Mouse Position tool to see coordinates as you move the pointer
     MousePosition(
         position='topright',
         separator=' | ',
@@ -126,26 +120,23 @@ def map_fires(df, center_coords=[31.1471, 75.3412], zoom_level=8):
         prefix='Coordinates:'
     ).add_to(punjab_map)
 
-    # Add Click-to-Coordinate tool
     folium.LatLngPopup().add_to(punjab_map)
 
-    # Add HeatMap
-    heat_data = [[row['latitude'], row['longitude']] for index, row in df.iterrows()]
-    HeatMap(heat_data, radius=15).add_to(punjab_map)
+    if df is not None and not df.empty:
+        heat_data = [[row['latitude'], row['longitude']] for _, row in df.iterrows()]
+        HeatMap(heat_data, radius=15).add_to(punjab_map)
 
-    # Add CRITICAL priority markers
-    critical_fires = df[df['Response Priority'] == '🚨 Priority 1: CRITICAL']
-    for index, row in critical_fires.iterrows():
-        gmaps_link = f"https://www.google.com/maps?q={row['latitude']},{row['longitude']}"
-        popup_text = f"<b>District:</b> {row.get('District', 'Unknown')}<br><b>Priority:</b> CRITICAL<br><b>Intensity (FRP):</b> {row['frp']}<br><b>Time:</b> {row['time_ist']}<br><a href='{gmaps_link}' target='_blank'>View Location</a>"
-        
-        folium.Marker(
-            location=[row['latitude'], row['longitude']],
-            popup=folium.Popup(popup_text, max_width=300),
-            icon=folium.Icon(color='red', icon='fire')
-        ).add_to(punjab_map)
+        critical_fires = df[df['Response Priority'] == '🚨 Priority 1: CRITICAL']
+        for _, row in critical_fires.iterrows():
+            gmaps_link = f"https://www.google.com/maps?q={row['latitude']},{row['longitude']}"
+            popup_text = f"<b>District:</b> {row.get('District', 'Unknown')}<br><b>Priority:</b> CRITICAL<br><b>Intensity (FRP):</b> {row['frp']}<br><b>Time:</b> {row['time_ist']}<br><a href='{gmaps_link}' target='_blank'>View Location</a>"
 
-    # Add Layer Control
+            folium.Marker(
+                location=[row['latitude'], row['longitude']],
+                popup=folium.Popup(popup_text, max_width=300),
+                icon=folium.Icon(color='red', icon='fire')
+            ).add_to(punjab_map)
+
     folium.LayerControl(position='bottomleft').add_to(punjab_map)
 
     return punjab_map
@@ -171,41 +162,39 @@ def send_telegram_alert(message, chat_id):
 
 def main():
     st.title("Punjab Active Fire Tracker")
-    
-    # Refresh the page every 1 hour (3600000 milliseconds)
+
     st_autorefresh(interval=3600000, key="data_refresh")
-    
+
     with st.spinner("Fetching latest satellite data..."):
         active_fires = fetch_punjab_fires(MY_NASA_KEY)
-        
-    if active_fires is not None and not active_fires.empty:
-        # Sidebar Configuration
-        st.sidebar.markdown("<h2 style='margin-top:-30px;'>Project Gold Field</h2>", unsafe_allow_html=True)
-        
-        st.sidebar.header("Filters")
-        
-        critical_threshold = st.sidebar.slider(
-            "Critical Alert Threshold (FRP)", 
-            min_value=10.0, 
-            max_value=50.0, 
-            value=15.0, 
-            help="Adjust the minimum heat intensity for Priority 1 alerts. Default is 15.0 for early detection of wheat field fires."
-        )
-        
-        district_options = ["All of Punjab"] + list(PUNJAB_DISTRICTS.keys())
-        selected_district = st.sidebar.selectbox("Select District", district_options)
-            
-        # Apply District Filter
+
+    st.sidebar.markdown("<h2 style='margin-top:-30px;'>Fire Dispatch Control</h2>", unsafe_allow_html=True)
+    st.sidebar.header("Filters")
+
+    critical_threshold = st.sidebar.slider(
+        "Critical Alert Threshold (FRP)",
+        min_value=10.0,
+        max_value=50.0,
+        value=15.0,
+        help="Adjust the minimum heat intensity for Priority 1 alerts. Default is 15.0 for early detection of wheat field fires."
+    )
+
+    district_options = ["All of Punjab"] + list(PUNJAB_DISTRICTS.keys())
+    selected_district = st.sidebar.selectbox("Select District", district_options)
+
+    has_active_fires = active_fires is not None and not active_fires.empty
+
+    if has_active_fires:
         if selected_district != "All of Punjab":
             display_fires = active_fires[active_fires['District'].str.contains(selected_district, na=False, regex=False)].copy()
         else:
             display_fires = active_fires.copy()
-            
-        if display_fires.empty:
-            st.warning("No fires found for the selected filters.")
-            st.stop()
+    else:
+        display_fires = pd.DataFrame()
 
-        # Priority Logic
+    has_display_fires = not display_fires.empty
+
+    if has_display_fires:
         conditions = [
             display_fires['frp'] >= critical_threshold,
             (display_fires['frp'] >= 10) & (display_fires['confidence'] == 'High'),
@@ -220,12 +209,10 @@ def main():
         priority_order = pd.CategoricalDtype(categories=['🚨 Priority 1: CRITICAL', '🟠 Priority 2: HIGH', '🟡 Priority 3: MONITOR'], ordered=True)
         display_fires['Response Priority'] = display_fires['Response Priority'].astype(priority_order)
 
-        # Telegram Alert Logic
         if 'alerted_fires' not in st.session_state:
             st.session_state['alerted_fires'] = set()
 
         critical_fires = display_fires[display_fires['Response Priority'] == '🚨 Priority 1: CRITICAL']
-        
         admin_id = st.secrets.get("TELEGRAM_ADMIN_ID")
 
         officer_roster = {
@@ -253,14 +240,12 @@ def main():
             "Sri Muktsar Sahib": st.secrets.get("CHAT_ID_SRI_MUKTSAR_SAHIB"),
             "Tarn Taran": st.secrets.get("CHAT_ID_TARN_TARAN")
         }
-        
-        for index, row in critical_fires.iterrows():
-            # Use coordinates and time as a unique identifier
+
+        for _, row in critical_fires.iterrows():
             fire_id = f"{row['latitude']}_{row['longitude']}_{row['time_ist']}"
-            
+
             if fire_id not in st.session_state['alerted_fires']:
                 gmaps_link = f"https://www.google.com/maps?q={row['latitude']},{row['longitude']}"
-                
                 message = (
                     f"🚨 *URGENT: CRITICAL FIELD FIRE DETECTED*\n\n"
                     f"📍 *District:* {row.get('District', 'Unknown')}\n"
@@ -268,86 +253,83 @@ def main():
                     f"🕒 *Time:* {row['time_ist']}\n\n"
                     f"🗺️ *Action:* [View on Google Maps]({gmaps_link})"
                 )
-                
-                districts_involved = row.get('District', '').split(', ')
 
-                # Route to specific officers
+                districts_involved = row.get('District', '').split(', ')
                 for dist in districts_involved:
                     target_id = officer_roster.get(dist)
-                    if target_id: 
+                    if target_id:
                         send_telegram_alert(message, target_id)
 
-                # Always send a master copy to the Admin
                 if admin_id:
                     send_telegram_alert(message, admin_id)
 
                 st.session_state['alerted_fires'].add(fire_id)
 
-        # Calculate display time range
+        total_count = len(display_fires)
+        critical_count = len(display_fires[display_fires['Response Priority'] == '🚨 Priority 1: CRITICAL'])
+        high_count = len(display_fires[display_fires['Response Priority'] == '🟠 Priority 2: HIGH'])
         display_time_series = pd.to_datetime(display_fires['time_ist'], format='%Y-%m-%d %I:%M %p')
         min_time = display_time_series.min().strftime('%b %d, %Y %I:%M %p')
         max_time = display_time_series.max().strftime('%b %d, %Y %I:%M %p')
-        
-        # Sidebar Stats
-        st.sidebar.header("Fire Statistics")
-        st.sidebar.metric("Total Active Fires", len(display_fires), help="Total heat anomalies detected by VIIRS satellite in this window.")
-        st.sidebar.metric("CRITICAL Alerts (Priority 1)", len(display_fires[display_fires['Response Priority'] == '🚨 Priority 1: CRITICAL']), help="Guaranteed fires with 80-100% certainty.")
-        st.sidebar.metric("HIGH Alerts (Priority 2)", len(display_fires[display_fires['Response Priority'] == '🟠 Priority 2: HIGH']), help="Likely fires. Note: Large blazes often appear as 'Nominal' due to heavy smoke.")
-        
-        st.sidebar.markdown("---")
-        st.sidebar.info(f"Showing fire data from **{min_time}** to **{max_time}** (IST)")
-        
-        # Map
-        st.subheader(f"Interactive Fire Map - {selected_district}")
-        
-        # Determine center and zoom level based on selection
-        if selected_district == "All of Punjab":
-            center_coords = [31.1471, 75.3412]
-            zoom_level = 8
-        else:
-            center_coords = PUNJAB_DISTRICTS[selected_district]
-            zoom_level = 10
-            
-        punjab_map = map_fires(display_fires.head(500), center_coords=center_coords, zoom_level=zoom_level)
-        if punjab_map:
-            st_folium(punjab_map, width="stretch", height=600)
-            
-        # District Leaderboard
+        time_status = f"Showing fire data from **{min_time}** to **{max_time}** (IST)"
+    else:
+        total_count = 0
+        critical_count = 0
+        high_count = 0
+        time_status = "Monitoring active NASA VIIRS satellite feed (last 24 hours)."
+
+    st.sidebar.header("Fire Statistics")
+    st.sidebar.metric("Total Active Fires", total_count, help="Total heat anomalies detected by VIIRS satellite in this window.")
+    st.sidebar.metric("CRITICAL Alerts (Priority 1)", critical_count, help="Guaranteed fires with 80-100% certainty.")
+    st.sidebar.metric("HIGH Alerts (Priority 2)", high_count, help="Likely fires. Note: Large blazes often appear as 'Nominal' due to heavy smoke.")
+    st.sidebar.markdown("---")
+    st.sidebar.info(time_status)
+
+    if not has_display_fires:
+        st.info(f"No active fires detected in {selected_district} over the last 24 hours.")
+
+    st.subheader(f"Interactive Fire Map - {selected_district}")
+
+    if selected_district == "All of Punjab":
+        center_coords = [31.1471, 75.3412]
+        zoom_level = 8
+    else:
+        center_coords = PUNJAB_DISTRICTS[selected_district]
+        zoom_level = 10
+
+    punjab_map = map_fires(display_fires.head(500) if has_display_fires else None, center_coords=center_coords, zoom_level=zoom_level)
+    st_folium(punjab_map, width="stretch", height=600)
+
+    if has_active_fires:
         st.subheader("Fires by District")
-        # Split fuzzy districts for accurate bar chart counting
         exploded_districts = active_fires['District'].str.split(', ').explode()
         district_counts = exploded_districts.value_counts()
         st.bar_chart(district_counts)
-            
-        # Dynamic Table Limits
+
+    if has_display_fires:
         display_fires_sorted = display_fires.sort_values(by=['Response Priority', 'frp'], ascending=[True, False])
-        
         important_columns = ['District', 'latitude', 'longitude', 'Response Priority', 'frp', 'time_ist']
-        
+
         display_df = display_fires_sorted[important_columns].rename(columns={
             'latitude': 'Latitude',
             'longitude': 'Longitude',
             'frp': 'Fire Radiative Power',
             'time_ist': 'Time (IST)'
         })
-        
-        # Add Google Maps link column
+
         display_df['Google Maps'] = display_df.apply(lambda row: f"https://www.google.com/maps?q={row['Latitude']},{row['Longitude']}", axis=1)
-        
-        # Configure columns
+
         column_config = {
             "Fire Radiative Power": st.column_config.NumberColumn(width="small"),
             "Google Maps": st.column_config.LinkColumn(width="medium")
         }
-        
+
         if selected_district == "All of Punjab":
             st.subheader("Top 15 Most Intense Field Fires - All of Punjab")
             st.dataframe(display_df.head(15), use_container_width=True, hide_index=True, column_config=column_config)
         else:
             st.subheader(f"All Field Fires - {selected_district}")
             st.dataframe(display_df, use_container_width=True, hide_index=True, column_config=column_config)
-    else:
-        st.info("No active fires detected in the specified region at this time.")
 
 if __name__ == "__main__":
     main()
